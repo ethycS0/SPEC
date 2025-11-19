@@ -1,0 +1,39 @@
+CompileFlags:
+  CompilationDatabase: examples/esp32/build
+  Remove: 
+    - -mlongcalls
+    - -fstrict-volatile-bitfields
+    - -fno-shrink-wrap
+    - -fno-tree-switch-conversion
+    - -fno-jump-tables
+    - -ffunction-sections
+    - -fdata-sections
+    - -fstack-protector
+    - -nostdlib
+    - -Wno-frame-address
+    - -fno-rtti
+    - -fno-exceptions
+
+Diagnostics:
+  Suppress:
+    - unknown-included-file
+    - pp_file_not_found
+    - unknown-pragmas
+    - unused-command-line-argument
+    - unknown-warning-option
+    - macro-redefined
+    - unused-variable
+    - unused-function
+    - unused-struct-member
+
+InlayHints:
+  Enabled: true
+  ParameterNames: true
+  DeducedTypes: true
+
+Hover:
+  ShowAKA: true
+
+Index:
+  Background: Build
+

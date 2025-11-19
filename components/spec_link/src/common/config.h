@@ -1,0 +1,8 @@
+#ifndef LINK_CONFIG_H
+#define LINK_CONFIG_H
+
+#define MAX_PACKET_SIZE 256
+#define MAX_MSG_TYPES 10
+#define SPEC_LINK_TIMEOUT 100
+
+#endif

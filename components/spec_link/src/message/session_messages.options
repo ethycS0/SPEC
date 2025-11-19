@@ -1,0 +1,3 @@
+IMU.linear_acceleration_covariance       max_count: 9
+IMU.angular_velocity_covariance          max_count: 9
+IMU.orientation_covariance               max_count: 9

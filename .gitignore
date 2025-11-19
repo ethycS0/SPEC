@@ -1,0 +1,21 @@
+# --- Build Directories ---
+build/
+sdkconfig
+build_*/
+examples/*/build/
+examples/*/sdkconfig.old
+examples/*/managed_components/
+examples/*/dependencies.lock
+
+# --- Python / Generator ---
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+dist/
+*.egg-info/
+.cache/
