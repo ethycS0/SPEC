@@ -25,9 +25,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef void (*message_callback_t)(const SPEC_MESSAGE *msg, void *user_ctx);
+
+typedef struct {
+        message_callback_t callback;
+        void *user_context;
+} subscriber_t;
+
 bool initiate_session_slave(serial_port_t port, uint32_t baud_rate);
-QueueHandle_t register_subscription(SPEC_MESSAGE_Type type, size_t item_size, uint32_t queue_depth);
 bool spec_publish(SPEC_MESSAGE *wrapper);
-void subscriptions_spin_some(uint8_t *packet_buffer, size_t length);
+bool register_subscription(SPEC_MESSAGE_Type type, message_callback_t callback, void *user_context);
+void unregister_subscription(SPEC_MESSAGE_Type type);
+void subscriptions_spin_some(uint64_t timeout_ms);
 
 #endif

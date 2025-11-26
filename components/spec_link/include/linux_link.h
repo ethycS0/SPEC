@@ -26,13 +26,21 @@ typedef struct {
         volatile size_t tail;
 } circular_buffer_t;
 
+typedef void (*message_callback_t)(const SPEC_MESSAGE *msg, void *user_ctx);
+
+// Subscriber structure
+typedef struct {
+        SPEC_MESSAGE_Type type;
+        message_callback_t callback;
+        void *user_context;
+} subscriber_t;
+
 bool initiate_session_master(const char *port_name, const uint32_t baud_rate);
 bool initiate_session_slave(const char *port_name, const uint32_t baud_rate);
 
 bool spec_publish(SPEC_MESSAGE *wrapper);
-void subscriptions_spin_some(void);
-circular_buffer_t *register_subscription(SPEC_MESSAGE_Type type, size_t item_size, uint32_t queue_depth);
-size_t subscription_available(const circular_buffer_t *cbuf);
-int subscription_get(circular_buffer_t *cbuf, void *data, size_t size);
+bool register_subscription(SPEC_MESSAGE_Type type, message_callback_t callback, void *user_context);
+void unregister_subscription(SPEC_MESSAGE_Type type);
+void subscriptions_spin_some(uint64_t timeout_ms);
 
 #endif

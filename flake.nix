@@ -37,11 +37,11 @@
             python313Packages.protobuf
           ];
 
-          # shellHook = ''
-          #   if command -v zsh &> /dev/null; then
-          #     exec zsh
-          #   fi
-          # '';
+          shellHook = ''
+            if command -v zsh &> /dev/null; then
+              exec zsh
+            fi
+          '';
         };
       }
     );

@@ -1,6 +1,5 @@
 # --- Build Directories ---
 build/
-sdkconfig
 build_*/
 examples/*/build/
 examples/*/sdkconfig.old

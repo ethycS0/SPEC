@@ -99,26 +99,29 @@ void imu_publish_task(void *pvParameters) {
 void rx_task(void *pvParameters) {
         LOG_OK("RX Task Started");
 
-        uint8_t rx_data_buffer[MAX_PACKET_SIZE];
-
         while (1) {
-                ssize_t len = serial_rx(rx_data_buffer, MAX_PACKET_SIZE);
-
-                if (len > 0) {
-                        subscriptions_spin_some(rx_data_buffer, (size_t)len);
-                }
+                subscriptions_spin_some(100);
                 vTaskDelay(1);
+        }
+}
+
+void cmd_vel_callback(const SPEC_MESSAGE *msg, void *ctx) {
+        if (msg->which_payload == SPEC_MESSAGE_cmd_vel_tag) {
+                QueueHandle_t queue = (QueueHandle_t)ctx;
+                xQueueSend(queue, &msg->payload.cmd_vel, 0);
         }
 }
 
 void app_main(void) {
 
         serial_port_t port = {.port_num = UART_NUM_2, .tx = UART_TX_PIN, .rx = UART_RX_PIN};
+        s_cmd_vel_queue = xQueueCreate(10, sizeof(CMD_VEL));
+        s_imu_queue = xQueueCreate(10, sizeof(IMU));
 
         if (initiate_session_slave(port, 921600)) {
                 LOG_OK("Session Established!");
 
-                s_cmd_vel_queue = register_subscription(SPEC_MESSAGE_Type_MSG_TYPE_CMD_VEL, sizeof(CMD_VEL), 10);
+                register_subscription(SPEC_MESSAGE_Type_MSG_TYPE_CMD_VEL, cmd_vel_callback, (void *)s_cmd_vel_queue);
                 xTaskCreate(cmd_vel_task, "cmd_vel_task", 4096, NULL, 5, NULL);
 
                 xTaskCreate(imu_publish_task, "imu_publish_task", 4096, NULL, 5, NULL);

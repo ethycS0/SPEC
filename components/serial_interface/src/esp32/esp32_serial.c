@@ -83,7 +83,7 @@ static void uart_event_task(void *pvParameters) {
                                                 }
                                         } else {
                                                 // No free buffers - flush this frame to prevent blocking
-                                                uint8_t dummy[128];
+                                                uint8_t dummy[256];
                                                 int remaining = pos + 1;
                                                 while (remaining > 0) {
                                                         int to_read = (remaining < 128) ? remaining : 128;

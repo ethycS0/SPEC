@@ -15,7 +15,7 @@
 
 #include "linux_link.h"
 
-#define RX_CBUF_SIZE 4096
+#define RX_CBUF_SIZE 8192
 #define SESSION_CREATION_DELAY 1000000
 
 static connection_states_t g_current_state = SESSION_DISCONNECTED;
@@ -23,7 +23,7 @@ static spec_err_t g_spec_status;
 
 static uint8_t rx_buffer_data[RX_CBUF_SIZE];
 static circular_buffer_t rx_cbuf = {.buffer = rx_buffer_data, .capacity = RX_CBUF_SIZE, .head = 0, .tail = 0};
-static circular_buffer_t *s_registry[MAX_MSG_TYPES] = {0};
+static subscriber_t *s_registry[MAX_MSG_TYPES] = {0};
 
 static uint8_t rx_packet_buffer[MAX_PACKET_SIZE];
 static uint8_t tx_packet_buffer[MAX_PACKET_SIZE];
@@ -127,14 +127,6 @@ static bool decode_packet(const pb_msgdesc_t *fields, void *msg_out) {
                                 return true;
                         } else {
                                 LOG_ERR("SPEC Decode Failed: %d, Packet len: %zu", status, total_packet_len);
-                                fprintf(stderr, "Failed packet data: ");
-                                for (size_t j = 0; j < total_packet_len; j++) {
-                                        fprintf(stderr, "%02X ", rx_packet_buffer[j]);
-                                        if ((j + 1) % 16 == 0 && j != total_packet_len - 1) {
-                                                fprintf(stderr, "\n                      ");
-                                        }
-                                }
-                                fprintf(stderr, "\n");
                                 scan_idx = rx_cbuf.tail;
                                 continue;
                         }
@@ -288,100 +280,71 @@ bool spec_publish(SPEC_MESSAGE *wrapper) {
         return true;
 }
 
-static int subscription_put(circular_buffer_t *cbuf, const void *data, size_t size) {
-        if (size > cbuf_free_space(cbuf)) {
-                return -1;
-        }
-
-        size_t first_chunk = cbuf->capacity - cbuf->head;
-
-        if (size > first_chunk) {
-                memcpy(cbuf->buffer + cbuf->head, data, first_chunk);
-                memcpy(cbuf->buffer, (uint8_t *)data + first_chunk, size - first_chunk);
-        } else {
-                memcpy(cbuf->buffer + cbuf->head, data, size);
-        }
-
-        cbuf->head = (cbuf->head + size) % cbuf->capacity;
-
-        return 0;
-}
-
-int subscription_get(circular_buffer_t *cbuf, void *data, size_t size) {
-        size_t available = (cbuf->head - cbuf->tail + cbuf->capacity) % cbuf->capacity;
-
-        if (available < size) {
-                return -1;
-        }
-
-        size_t first_chunk = cbuf->capacity - cbuf->tail;
-
-        if (size > first_chunk) {
-                memcpy(data, cbuf->buffer + cbuf->tail, first_chunk);
-                memcpy((uint8_t *)data + first_chunk, cbuf->buffer, size - first_chunk);
-        } else {
-                memcpy(data, cbuf->buffer + cbuf->tail, size);
-        }
-
-        cbuf->tail = (cbuf->tail + size) % cbuf->capacity;
-
-        return 0;
-}
-
-size_t subscription_available(const circular_buffer_t *cbuf) {
-        return (cbuf->head - cbuf->tail + cbuf->capacity) % cbuf->capacity;
-}
-
-circular_buffer_t *register_subscription(SPEC_MESSAGE_Type type, size_t item_size, uint32_t queue_depth) {
+bool register_subscription(SPEC_MESSAGE_Type type, message_callback_t callback, void *user_context) {
         if (type <= 0 || type >= MAX_MSG_TYPES) {
-                return NULL;
+                return false;
         }
 
-        circular_buffer_t *new_cbuf = malloc(sizeof(circular_buffer_t));
-        if (!new_cbuf)
-                return NULL;
-
-        size_t total_bytes = item_size * queue_depth;
-
-        new_cbuf->buffer = malloc(total_bytes);
-        if (!new_cbuf->buffer) {
-                free(new_cbuf);
-                return NULL;
+        if (s_registry[type] != NULL) {
+                LOG_ERR("Subscription already exists for type %d", type);
+                return false;
         }
 
-        new_cbuf->capacity = total_bytes;
-        new_cbuf->head = 0;
-        new_cbuf->tail = 0;
+        subscriber_t *new_sub = malloc(sizeof(subscriber_t));
+        if (!new_sub) {
+                return false;
+        }
 
-        s_registry[type] = new_cbuf;
+        new_sub->type = type;
+        new_sub->callback = callback;
+        new_sub->user_context = user_context;
 
-        return new_cbuf;
+        s_registry[type] = new_sub;
+
+        return true;
 }
 
-void subscriptions_spin_some(void) {
+void unregister_subscription(SPEC_MESSAGE_Type type) {
+        if (type <= 0 || type >= MAX_MSG_TYPES) {
+                return;
+        }
+
+        if (s_registry[type] != NULL) {
+                free(s_registry[type]);
+                s_registry[type] = NULL;
+        }
+}
+
+void subscriptions_spin_some(uint64_t timeout_ms) {
+        struct timespec start_time, current_time;
+        clock_gettime(CLOCK_MONOTONIC, &start_time);
+
         serial_fill_buffer();
+
         while (decode_packet(&SPEC_MESSAGE_msg, &container)) {
-                circular_buffer_t *target_cbuf = s_registry[container.type];
-                if (target_cbuf) {
-                        switch (container.which_payload) {
-                        case SPEC_MESSAGE_heartbeat_tag:
-                                break;
-
-                        case SPEC_MESSAGE_imu_tag:
-                                subscription_put(target_cbuf, &container.payload.imu, sizeof(IMU));
-                                break;
-
-                        case SPEC_MESSAGE_cmd_vel_tag:
-                                subscription_put(target_cbuf, &container.payload.cmd_vel, sizeof(CMD_VEL));
-                                break;
-
-                        default:
-                                LOG_ERR("Unknown payload tag: %d", container.which_payload);
-                                break;
-                        }
-                } else {
-                        fprintf(stderr, "No subscription for type %d\n", container.type);
+                if (container.type <= 0 || container.type >= MAX_MSG_TYPES) {
+                        LOG_ERR("Invalid message type: %d", container.type);
+                        memset(&container, 0, sizeof(SPEC_MESSAGE));
+                        continue;
                 }
+
+                subscriber_t *sub = s_registry[container.type];
+                if (sub && sub->callback) {
+                        sub->callback(&container, sub->user_context);
+                } else if (!sub) {
+                        LOG_ERR("No subscription for type %d", container.type);
+                }
+
                 memset(&container, 0, sizeof(SPEC_MESSAGE));
+
+                clock_gettime(CLOCK_MONOTONIC, &current_time);
+                uint64_t elapsed_ms = (uint64_t)(current_time.tv_sec - start_time.tv_sec) * 1000 +
+                                      (current_time.tv_nsec - start_time.tv_nsec) / 1000000;
+
+                if (elapsed_ms >= timeout_ms) {
+                        LOG_ERR("Processing budget exhausted (%lu ms), %zu messages remain", elapsed_ms,
+                                (rx_cbuf.head - rx_cbuf.tail + RX_CBUF_SIZE) % RX_CBUF_SIZE);
+                        break;
+                }
         }
 }

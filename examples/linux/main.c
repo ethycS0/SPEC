@@ -12,9 +12,37 @@
 #include "spec.h"
 #include "spec_link.h"
 
+struct timespec last_publish_time, last_imu_time, stats_update_time;
+uint32_t packet_count = 0;
+double total_interval_ms = 0;
+double min_interval_ms = 999999.0;
+double max_interval_ms = 0;
+
 static inline float random_float(float min, float max) {
         float scale = (float)rand() / (float)UINT32_MAX;
         return min + scale * (max - min);
+}
+
+void imu_callback(const SPEC_MESSAGE *msg, void *ctx) {
+        if (msg->which_payload == SPEC_MESSAGE_imu_tag) {
+                const IMU *imu_data = &msg->payload.imu;
+                struct timespec current_imu_time;
+                clock_gettime(CLOCK_MONOTONIC, &current_imu_time);
+
+                if (last_imu_time.tv_sec != 0) {
+                        double interval_ms = (current_imu_time.tv_sec - last_imu_time.tv_sec) * 1000.0 +
+                                             (current_imu_time.tv_nsec - last_imu_time.tv_nsec) / 1000000.0;
+
+                        total_interval_ms += interval_ms;
+                        if (interval_ms < min_interval_ms)
+                                min_interval_ms = interval_ms;
+                        if (interval_ms > max_interval_ms)
+                                max_interval_ms = interval_ms;
+                        packet_count++;
+                }
+
+                last_imu_time = current_imu_time;
+        }
 }
 
 int main(int argc, char *argv[]) {
@@ -32,41 +60,16 @@ int main(int argc, char *argv[]) {
         }
         printf("Session Established! Starting RX/TX loop...\n");
 
-        circular_buffer_t *imu_sub = register_subscription(SPEC_MESSAGE_Type_MSG_TYPE_IMU, sizeof(IMU), 10);
+        register_subscription(SPEC_MESSAGE_Type_MSG_TYPE_IMU, imu_callback, NULL);
         IMU imu = IMU_init_default;
 
-        struct timespec last_publish_time, last_imu_time, stats_update_time;
         clock_gettime(CLOCK_MONOTONIC, &last_publish_time);
         clock_gettime(CLOCK_MONOTONIC, &stats_update_time);
         last_imu_time.tv_sec = 0;
         last_imu_time.tv_nsec = 0;
 
-        uint32_t packet_count = 0;
-        double total_interval_ms = 0;
-        double min_interval_ms = 999999.0;
-        double max_interval_ms = 0;
-
         while (1) {
-                subscriptions_spin_some();
-
-                if (subscription_get(imu_sub, &imu, sizeof(IMU)) == 0) {
-                        struct timespec current_imu_time;
-                        clock_gettime(CLOCK_MONOTONIC, &current_imu_time);
-
-                        if (last_imu_time.tv_sec != 0) {
-                                double interval_ms = (current_imu_time.tv_sec - last_imu_time.tv_sec) * 1000.0 +
-                                                     (current_imu_time.tv_nsec - last_imu_time.tv_nsec) / 1000000.0;
-
-                                total_interval_ms += interval_ms;
-                                if (interval_ms < min_interval_ms)
-                                        min_interval_ms = interval_ms;
-                                if (interval_ms > max_interval_ms)
-                                        max_interval_ms = interval_ms;
-                                packet_count++;
-                        }
-
-                        last_imu_time = current_imu_time;
-                }
+                subscriptions_spin_some(100);
 
                 struct timespec current_time;
                 clock_gettime(CLOCK_MONOTONIC, &current_time);

@@ -1,4 +1,5 @@
 #include "esp32_link.h"
+#include "esp32_serial.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
@@ -18,7 +19,7 @@
 
 uint8_t packet_buffer[MAX_PACKET_SIZE];
 
-static QueueHandle_t s_queue_registry[MAX_MSG_TYPES] = {NULL};
+static subscriber_t *s_registry[MAX_MSG_TYPES] = {0};
 
 spec_err_t g_spec_status;
 
@@ -112,46 +113,83 @@ bool initiate_session_slave(serial_port_t port, uint32_t baud_rate) {
         return true;
 }
 
-QueueHandle_t register_subscription(SPEC_MESSAGE_Type type, size_t item_size, uint32_t queue_depth) {
+bool register_subscription(SPEC_MESSAGE_Type type, message_callback_t callback, void *user_context) {
         if (type <= 0 || type >= MAX_MSG_TYPES) {
-                return NULL;
+                return false;
         }
 
-        QueueHandle_t new_queue = xQueueCreate(queue_depth, item_size);
-        if (new_queue) {
-                s_queue_registry[type] = new_queue;
+        if (s_registry[type] != NULL) {
+                LOG_ERR("Subscription already exists for type %d", type);
+                return false;
         }
-        return new_queue;
+
+        subscriber_t *new_sub = malloc(sizeof(subscriber_t));
+        if (!new_sub) {
+                return false;
+        }
+
+        new_sub->callback = callback;
+        new_sub->user_context = user_context;
+
+        s_registry[type] = new_sub;
+
+        return true;
 }
 
-void subscriptions_spin_some(uint8_t *packet_buffer, size_t length) {
-
-        static SPEC_MESSAGE container;
-        memset(&container, 0, sizeof(SPEC_MESSAGE));
-        spec_err_t err = spec_decode(&SPEC_MESSAGE_msg, &container, packet_buffer, length);
-        if (err != SPEC_SUCCESS) {
-                LOG_ERR("Decode failed: %d", err);
+void unregister_subscription(SPEC_MESSAGE_Type type) {
+        if (type <= 0 || type >= MAX_MSG_TYPES) {
                 return;
         }
 
-        QueueHandle_t target_queue = s_queue_registry[container.type];
-        if (!target_queue) {
-                LOG_ERR("No queue for type %d", container.type);
-                return;
+        if (s_registry[type] != NULL) {
+                free(s_registry[type]);
+                s_registry[type] = NULL;
         }
+}
 
-        switch (container.which_payload) {
-        case SPEC_MESSAGE_imu_tag:
-                xQueueSend(target_queue, &container.payload.imu, 0);
-                break;
+void subscriptions_spin_some(uint64_t timeout_ms) {
+        TickType_t start_tick = xTaskGetTickCount();
+        TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
 
-        case SPEC_MESSAGE_cmd_vel_tag:
-                xQueueSend(target_queue, &container.payload.cmd_vel, 0);
-                break;
+        uint32_t msg_count = 0;
+        const uint32_t TIME_CHECK_INTERVAL = 10;
 
-        default:
-                LOG_ERR("Unknown which_payload: %d", container.which_payload);
-                break;
+        while (serial_available() > 0) {
+                uint8_t rx_packet_buffer[MAX_PACKET_SIZE];
+
+                ssize_t len = serial_rx(rx_packet_buffer, MAX_PACKET_SIZE);
+                if (len <= 0) {
+                        break;
+                }
+
+                SPEC_MESSAGE container;
+                memset(&container, 0, sizeof(SPEC_MESSAGE));
+
+                spec_err_t err = spec_decode(&SPEC_MESSAGE_msg, &container, rx_packet_buffer, len);
+                if (err != SPEC_SUCCESS) {
+                        LOG_ERR("Decode failed: %d", err);
+                        continue;
+                }
+
+                if (container.type <= 0 || container.type >= MAX_MSG_TYPES) {
+                        LOG_ERR("Invalid type: %d", container.type);
+                        continue;
+                }
+
+                subscriber_t *sub = s_registry[container.type];
+                if (sub && sub->callback) {
+                        sub->callback(&container, sub->user_context);
+                } else {
+                        LOG_ERR("No subscription for type %d", container.type);
+                }
+
+                if (++msg_count % TIME_CHECK_INTERVAL == 0) {
+                        TickType_t elapsed_ticks = xTaskGetTickCount() - start_tick;
+                        if (elapsed_ticks >= timeout_ticks) {
+                                LOG_ERR("Processing budget exhausted");
+                                break;
+                        }
+                }
         }
 }
 
