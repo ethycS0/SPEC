@@ -8,6 +8,7 @@ if(DEFINED IDF_TARGET)
         SRCS 
             "src/esp32/esp32_link.c"
             "src/common/session_messages.pb.c"
+            "src/common/user_messages.pb.c"
         
         INCLUDE_DIRS "include" "src/common"
         
@@ -26,6 +27,7 @@ else()
     add_library(spec_link STATIC
         src/linux/linux_link.c
         src/common/session_messages.pb.c
+        src/common/user_messages.pb.c
     )
 
     target_include_directories(spec_link PUBLIC 

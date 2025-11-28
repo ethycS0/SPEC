@@ -14,96 +14,128 @@
 #define UART_BUFFER_SIZE 1024
 #define UART_TIMEOUT 100
 
-#define RX_CBUF_SIZE 1024
-#define SESSION_CREATION_DELAY 1000
+#define SESSION_CREATION_DELAY 1
+#define SESSION_CREATION_TIMEOUT 200
 
-uint8_t packet_buffer[MAX_PACKET_SIZE];
-
-static subscriber_t *s_registry[MAX_MSG_TYPES] = {0};
+static subscriber_t s_registry[MAX_MSG_TYPES] = {0};
 
 spec_err_t g_spec_status;
 
-connection_states_t current_state = {SESSION_DISCONNECTED};
-
-typedef struct {
-        uint8_t buffer[RX_CBUF_SIZE];
-        volatile size_t head;
-        volatile size_t tail;
-} circular_buffer_t;
-circular_buffer_t rx_cbuf;
-
-struct _SPEC_INIT init_msg_tx;
-struct _SPEC_INIT init_msg_rx;
+connection_states_t g_current_state = SESSION_DISCONNECTED;
 
 static uint8_t tx_packet_buffer[MAX_PACKET_SIZE];
+static uint8_t rx_packet_buffer[MAX_PACKET_SIZE];
 
-bool initiate_session_slave(serial_port_t port, uint32_t baud_rate) {
-        if (current_state != SESSION_DISCONNECTED) {
+static serial_port_t g_port;
+static uint32_t g_baud_rate;
+static uint32_t g_heartbeat_timeout;
+static uint64_t last_heartbeat_sent;
+static uint64_t last_heartbeat_recv;
+
+static bool check_timeout(uint32_t timeout, uint64_t start_time, uint64_t current_time) {
+        if (current_time <= start_time + timeout) {
+                return false;
+        }
+        return true;
+}
+
+static uint64_t get_time_ms() {
+        uint64_t time = esp_timer_get_time();
+        return time / 1000;
+}
+
+static bool is_system_type(SPEC_MSG_Type type) { return (type == SPEC_MSG_Type__INIT || type == SPEC_MSG_Type__HEARTBEAT); }
+
+static bool initiate_session_slave() {
+        if (g_current_state != SESSION_DISCONNECTED) {
                 LOG_ERR("Session Already Active");
                 return false;
         }
 
-        int err = serial_init(port, baud_rate, UART_TIMEOUT, UART_BUFFER_SIZE);
-        if (err != ESP_OK) {
-                LOG_ERR("Serial Interface Error: %d", err);
-                return false;
-        }
-
-        err = serial_flush_rx();
-        if (err != ESP_OK) {
-                LOG_ERR("RX/TX Flush Error, Deinitializing: %d", err);
-                serial_deinit();
-                return false;
-        }
-
-        uint8_t init_tx_buf[32];
+        uint8_t tx_buffer[MAX_PACKET_SIZE];
+        uint8_t rx_buffer[MAX_PACKET_SIZE];
         size_t len = 0;
 
-        init_msg_tx.magic_no = SPEC_MAGIC_NO;
-        init_msg_tx.session_id = esp_random();
-        init_msg_tx.message = SESSION_INIT_ACK;
+        SPEC_MSG rx_container;
+        SPEC_MSG tx_container;
+        SPEC_INIT init_ack_payload;
 
-        LOG_OK("Serial Interface Initialized");
+        uint64_t start_time = get_time_ms();
+        while (g_current_state != SESSION_CONNECTED) {
+                if (check_timeout(SESSION_CREATION_TIMEOUT, start_time, get_time_ms())) {
+                        return false;
+                }
 
-        while (current_state != SESSION_CONNECTED) {
-                ssize_t packet_len = serial_rx(packet_buffer, MAX_PACKET_SIZE);
+                memset(&rx_container, 0, sizeof(SPEC_MSG));
+                memset(&tx_container, 0, sizeof(SPEC_MSG));
+                memset(&init_ack_payload, 0, sizeof(SPEC_INIT));
+
+                ssize_t packet_len = serial_rx(rx_buffer, MAX_PACKET_SIZE);
 
                 if (packet_len > 0) {
-                        {
-                                LOG_ERR("Attempting to decode packet (%zd bytes):", packet_len);
-                                char hex_str[packet_len * 3 + 1];
-                                for (int j = 0; j < packet_len; j++) {
-                                        sprintf(&hex_str[j * 3], "%02X ", packet_buffer[j]);
-                                }
-                                LOG_ERR("%s", hex_str);
+                        spec_err_t status = spec_decode(&SPEC_MSG_msg, &rx_container, rx_buffer, (size_t)packet_len);
+
+                        if (status != SPEC_SUCCESS) {
+                                continue;
                         }
 
-                        spec_err_t status = spec_decode(&SPEC_INIT_msg, &init_msg_rx, packet_buffer, (size_t)packet_len);
+                        if (rx_container.type != SPEC_MSG_Type__INIT) {
+                                continue;
+                        }
 
-                        if (status == SPEC_SUCCESS) {
-                                if (init_msg_rx.magic_no == SPEC_MAGIC_NO && init_msg_rx.message == SESSION_INIT_REQ) {
+                        if (rx_container.which_payload != SPEC_MSG_init_tag) {
+                                continue;
+                        }
 
-                                        g_spec_status =
-                                            spec_encode(&SPEC_INIT_msg, &init_msg_tx, init_tx_buf, sizeof(init_tx_buf), &len);
+                        SPEC_INIT *rx_init = &rx_container.payload.init;
 
-                                        if (g_spec_status != SPEC_SUCCESS) {
-                                                LOG_ERR("SPEC Failed: %d", g_spec_status);
-                                                vTaskDelay(pdMS_TO_TICKS(SESSION_CREATION_DELAY));
-                                                continue;
-                                        }
+                        if (rx_init->magic_no != SPEC_MAGIC_NO) {
+                                continue;
+                        }
 
-                                        serial_tx(init_tx_buf, len);
-                                        current_state = SESSION_CONNECTED;
-                                        LOG_OK("[%lu] Session Connection Attempt: %d", init_msg_rx.timestamp,
-                                               init_msg_rx.session_id);
+                        if (rx_init->message == SESSION_INIT_REQ) {
 
-                                        break;
+                                init_ack_payload.magic_no = SPEC_MAGIC_NO;
+                                init_ack_payload.session_id = esp_random();
+                                init_ack_payload.timestamp = rx_init->timestamp;
+                                init_ack_payload.message = SESSION_INIT_ACK;
 
-                                } else {
-                                        LOG_ERR("Received valid packet, but not session REQ.");
+                                tx_container.type = SPEC_MSG_Type__INIT;
+                                tx_container.which_payload = SPEC_MSG_init_tag;
+                                tx_container.payload.init = init_ack_payload;
+
+                                g_spec_status = spec_encode(&SPEC_MSG_msg, &tx_container, tx_buffer, sizeof(tx_buffer), &len);
+
+                                if (g_spec_status != SPEC_SUCCESS) {
+                                        LOG_ERR("SPEC Encode Failed: %d", g_spec_status);
+                                        vTaskDelay(pdMS_TO_TICKS(SESSION_CREATION_DELAY));
+                                        continue;
                                 }
+                                LOG_OK("ACK encoded successfully, len=%zu", len);
+
+                                int tx_result = serial_tx(tx_buffer, len);
+                                LOG_OK("serial_tx returned: %d", tx_result);
+
+                                if (tx_result < 0) {
+                                        LOG_ERR("serial_tx FAILED: %d", tx_result);
+                                } else {
+                                        LOG_OK("ACK transmitted successfully, %d bytes", tx_result);
+                                }
+
+                                g_current_state = SESSION_CONNECTED;
+                                last_heartbeat_sent = get_time_ms();
+                                last_heartbeat_recv = get_time_ms();
+                                LOG_OK("[%lu] Session Established. ID: %d", init_ack_payload.timestamp,
+                                       init_ack_payload.session_id);
+                                break;
+
+                        } else if (rx_init->message == SESSION_RESET) {
+                                g_current_state = SESSION_DISCONNECTED;
+                                serial_flush_rx();
+                                LOG_OK("Master requested Link Reset. Ready for Handshake.");
+                                vTaskDelay(pdMS_TO_TICKS(100));
                         } else {
-                                LOG_ERR("SPEC Decode Failed: %d", status);
+                                LOG_ERR("Received INIT, but unexpected message: %d", rx_init->message);
                         }
                 }
 
@@ -113,90 +145,42 @@ bool initiate_session_slave(serial_port_t port, uint32_t baud_rate) {
         return true;
 }
 
-bool register_subscription(SPEC_MESSAGE_Type type, message_callback_t callback, void *user_context) {
-        if (type <= 0 || type >= MAX_MSG_TYPES) {
-                return false;
-        }
+void spec_slave_setup(serial_port_t port, const uint32_t baud_rate, const uint32_t heartbeat_timeout) {
+        g_current_state = SESSION_DISCONNECTED;
 
-        if (s_registry[type] != NULL) {
-                LOG_ERR("Subscription already exists for type %d", type);
-                return false;
-        }
+        g_port = port;
 
-        subscriber_t *new_sub = malloc(sizeof(subscriber_t));
-        if (!new_sub) {
-                return false;
-        }
+        g_baud_rate = baud_rate;
+        g_heartbeat_timeout = heartbeat_timeout;
 
-        new_sub->callback = callback;
-        new_sub->user_context = user_context;
+        LOG_OK("Slave Setup.  Port: %d \tBaud Rate: %d", g_port.port_num, g_baud_rate);
 
-        s_registry[type] = new_sub;
-
-        return true;
-}
-
-void unregister_subscription(SPEC_MESSAGE_Type type) {
-        if (type <= 0 || type >= MAX_MSG_TYPES) {
+        int err = serial_init(g_port, g_baud_rate, UART_TIMEOUT, UART_BUFFER_SIZE);
+        if (err != ESP_OK) {
+                LOG_ERR("Serial Interface Error: %d", err);
                 return;
         }
 
-        if (s_registry[type] != NULL) {
-                free(s_registry[type]);
-                s_registry[type] = NULL;
+        err = serial_flush_rx();
+        if (err != ESP_OK) {
+                LOG_ERR("RX/TX Flush Error, Deinitializing: %d", err);
+                serial_deinit();
         }
+
+        LOG_OK("Serial Interface Initialized, Waiting for Master ...");
 }
 
-void subscriptions_spin_some(uint64_t timeout_ms) {
-        TickType_t start_tick = xTaskGetTickCount();
-        TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
-
-        uint32_t msg_count = 0;
-        const uint32_t TIME_CHECK_INTERVAL = 10;
-
-        while (serial_available() > 0) {
-                uint8_t rx_packet_buffer[MAX_PACKET_SIZE];
-
-                ssize_t len = serial_rx(rx_packet_buffer, MAX_PACKET_SIZE);
-                if (len <= 0) {
-                        break;
-                }
-
-                SPEC_MESSAGE container;
-                memset(&container, 0, sizeof(SPEC_MESSAGE));
-
-                spec_err_t err = spec_decode(&SPEC_MESSAGE_msg, &container, rx_packet_buffer, len);
-                if (err != SPEC_SUCCESS) {
-                        LOG_ERR("Decode failed: %d", err);
-                        continue;
-                }
-
-                if (container.type <= 0 || container.type >= MAX_MSG_TYPES) {
-                        LOG_ERR("Invalid type: %d", container.type);
-                        continue;
-                }
-
-                subscriber_t *sub = s_registry[container.type];
-                if (sub && sub->callback) {
-                        sub->callback(&container, sub->user_context);
-                } else {
-                        LOG_ERR("No subscription for type %d", container.type);
-                }
-
-                if (++msg_count % TIME_CHECK_INTERVAL == 0) {
-                        TickType_t elapsed_ticks = xTaskGetTickCount() - start_tick;
-                        if (elapsed_ticks >= timeout_ticks) {
-                                LOG_ERR("Processing budget exhausted");
-                                break;
-                        }
-                }
+bool spec_publish(SPEC_MSG *wrapper) {
+        if (g_current_state != SESSION_CONNECTED) {
+                return false;
         }
-}
 
-bool spec_publish(SPEC_MESSAGE *wrapper) {
+        if (is_system_type(wrapper->type)) {
+                return false;
+        }
 
         size_t len = 0;
-        spec_err_t status = spec_encode(&SPEC_MESSAGE_msg, wrapper, tx_packet_buffer, sizeof(tx_packet_buffer), &len);
+        spec_err_t status = spec_encode(&SPEC_MSG_msg, wrapper, tx_packet_buffer, sizeof(tx_packet_buffer), &len);
         if (status != SPEC_SUCCESS) {
                 LOG_ERR("spec_encode failed: %d", status);
                 return false;
@@ -209,4 +193,160 @@ bool spec_publish(SPEC_MESSAGE *wrapper) {
         }
 
         return true;
+}
+
+bool register_subscription(SPEC_MSG_Type type, message_callback_t callback, void *user_context) {
+        if (type <= 0 || type >= MAX_MSG_TYPES) {
+                LOG_ERR("Invalid Type: %d", type);
+                return false;
+        }
+
+        if (is_system_type(type)) {
+                LOG_ERR("Cannot register user callback for System Type %d", type);
+                return false;
+        }
+
+        if (s_registry[type].is_active == true) {
+                LOG_ERR("Subscription already exists for type %d", type);
+                return false;
+        }
+
+        if (callback == NULL) {
+                LOG_ERR("Subscription Callback not provided");
+                return false;
+        }
+
+        s_registry[type].callback = callback;
+        s_registry[type].user_context = user_context;
+        s_registry[type].is_active = true;
+
+        return true;
+}
+
+void deregister_subscription(SPEC_MSG_Type type) {
+        if (type <= 0 || type >= MAX_MSG_TYPES) {
+                return;
+        }
+
+        if (is_system_type(type)) {
+                LOG_ERR("Cannot unregister System Type %d", type);
+                return;
+        }
+
+        if (s_registry[type].is_active == true) {
+                s_registry[type].is_active = false;
+                s_registry[type].callback = NULL;
+                s_registry[type].user_context = NULL;
+        }
+}
+
+static uint64_t send_heartbeat() {
+        SPEC_MSG message;
+        SPEC_HEARTBEAT heartbeat;
+        size_t len;
+
+        heartbeat.magic_no = SPEC_MAGIC_NO;
+        heartbeat.timestamp = get_time_ms();
+
+        message.type = SPEC_MSG_Type__HEARTBEAT;
+        message.which_payload = SPEC_MSG_heartbeat_tag;
+        message.payload.heartbeat = heartbeat;
+
+        spec_err_t err = spec_encode(&SPEC_MSG_msg, &message, tx_packet_buffer, sizeof(tx_packet_buffer), &len);
+
+        if (err != SPEC_SUCCESS) {
+                LOG_ERR("Failed to encode heartbeat: %d", err);
+                return 0;
+        }
+
+        if (!serial_tx(tx_packet_buffer, len)) {
+                LOG_ERR("Failed to Send Heartbeat");
+                return 0;
+        }
+
+        return heartbeat.timestamp;
+}
+
+static uint32_t g_consecutive_heartbeat_failures = 0;
+#define MAX_HEARTBEAT_FAILURES 3
+void spec_process(uint64_t processing_budget_ms) {
+        if (g_current_state != SESSION_CONNECTED) {
+                initiate_session_slave();
+                return;
+        }
+
+        uint64_t current_time = get_time_ms();
+
+        if (current_time >= last_heartbeat_sent + g_heartbeat_timeout) {
+                uint64_t sent_time = send_heartbeat();
+
+                if (sent_time != 0) {
+                        last_heartbeat_sent = current_time;
+                        g_consecutive_heartbeat_failures = 0;
+                } else {
+                        g_consecutive_heartbeat_failures++;
+                        LOG_ERR("Heartbeat TX failed (attempt %u/%u)", g_consecutive_heartbeat_failures,
+                                MAX_HEARTBEAT_FAILURES);
+
+                        if (g_consecutive_heartbeat_failures >= MAX_HEARTBEAT_FAILURES) {
+                                LOG_ERR("Max consecutive heartbeat failures reached. Link broken.");
+                                g_current_state = SESSION_DISCONNECTED;
+                                g_consecutive_heartbeat_failures = 0;
+                                serial_flush_rx();
+                                return;
+                        }
+
+                        last_heartbeat_sent = current_time;
+                }
+        }
+
+        if (current_time > last_heartbeat_recv + (g_heartbeat_timeout * 5 / 2)) {
+                LOG_ERR("Heartbeat RX timeout. Remote is dead.");
+                g_current_state = SESSION_DISCONNECTED;
+                g_consecutive_heartbeat_failures = 0;
+                serial_flush_rx();
+                return;
+        }
+
+        SPEC_MSG container;
+
+        uint64_t loop_start_time = get_time_ms();
+
+        while (serial_available() > 0) {
+                ssize_t len = serial_rx(rx_packet_buffer, MAX_PACKET_SIZE);
+                if (len <= 0) {
+                        break;
+                }
+
+                memset(&container, 0, sizeof(SPEC_MSG));
+
+                spec_err_t err = spec_decode(&SPEC_MSG_msg, &container, rx_packet_buffer, len);
+                if (err != SPEC_SUCCESS) {
+                        LOG_ERR("Decode failed: %d", err);
+                        continue;
+                }
+
+                if (container.type == SPEC_MSG_Type__INIT && container.payload.init.message == SESSION_RESET) {
+                        LOG_OK("RESET received. Terminating Session.");
+                        g_current_state = SESSION_DISCONNECTED;
+                        serial_flush_rx();
+                        return;
+                } else if (container.type == SPEC_MSG_Type__HEARTBEAT) {
+                        last_heartbeat_recv = get_time_ms();
+                        g_consecutive_heartbeat_failures = 0;
+                } else if (container.type > 0 && container.type < MAX_MSG_TYPES) {
+                        subscriber_t sub = s_registry[container.type];
+                        if (sub.is_active) {
+                                sub.callback(&container, sub.user_context);
+                        } else {
+                                LOG_ERR("No subscription for type %d", container.type);
+                        }
+                } else {
+                        LOG_ERR("Invalid message type: %d", container.type);
+                }
+
+                if (get_time_ms() - loop_start_time >= processing_budget_ms) {
+                        break;
+                }
+        }
 }

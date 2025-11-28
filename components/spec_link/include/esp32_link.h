@@ -1,9 +1,6 @@
 #ifndef ESP32_LINK_H
 #define ESP32_LINK_H
 
-#include "common.h"
-#include "config.h"
-
 #define DEBUG
 
 #ifdef DEBUG
@@ -16,26 +13,28 @@
 #endif
 
 #define IDF_TARGET
+
+#include "common.h"
+#include "config.h"
+
+#include "session_messages.pb.h"
+#include "user_messages.pb.h"
+
 #include "serial_interface.h"
 
 #include "esp_log.h"
 #include "freertos/queue.h"
-#include "session_messages.pb.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-typedef void (*message_callback_t)(const SPEC_MESSAGE *msg, void *user_ctx);
+void spec_slave_setup(serial_port_t port, const uint32_t baud_rate, const uint32_t heartbeat_timeout);
 
-typedef struct {
-        message_callback_t callback;
-        void *user_context;
-} subscriber_t;
+bool spec_publish(SPEC_MSG *wrapper);
 
-bool initiate_session_slave(serial_port_t port, uint32_t baud_rate);
-bool spec_publish(SPEC_MESSAGE *wrapper);
-bool register_subscription(SPEC_MESSAGE_Type type, message_callback_t callback, void *user_context);
-void unregister_subscription(SPEC_MESSAGE_Type type);
-void subscriptions_spin_some(uint64_t timeout_ms);
+bool register_subscription(SPEC_MSG_Type type, message_callback_t callback, void *user_context);
+void deregister_subscription(SPEC_MSG_Type type);
+
+void spec_process(uint64_t processing_budget_ms);
 
 #endif

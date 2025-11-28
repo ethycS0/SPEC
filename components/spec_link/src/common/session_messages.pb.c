@@ -6,16 +6,15 @@
 #error Regenerate this file with the current version of nanopb generator.
 #endif
 
-PB_BIND(SPEC_INIT, SPEC_INIT, AUTO)
+PB_BIND(SPEC_MSG, SPEC_MSG, AUTO)
 
-PB_BIND(SPEC_MESSAGE, SPEC_MESSAGE, AUTO)
 
 PB_BIND(SPEC_HEARTBEAT, SPEC_HEARTBEAT, AUTO)
 
-PB_BIND(CMD_VEL, CMD_VEL, AUTO)
 
-PB_BIND(Vec3, Vec3, AUTO)
+PB_BIND(SPEC_INIT, SPEC_INIT, AUTO)
 
-PB_BIND(Quaternion, Quaternion, AUTO)
 
-PB_BIND(IMU, IMU, AUTO)
+
+
+

@@ -134,11 +134,13 @@ static void uart_event_task(void *pvParameters) {
         }
 }
 
+bool is_serial_initialized() { return serial_ctx.initialized; }
+
 int serial_init(const serial_port_t port, const uint32_t baud_rate, const uint32_t timeout_ms,
                 const uint32_t uart_buffer_size) {
 
         if (serial_ctx.initialized) {
-                return ESP_ERR_INVALID_STATE;
+                return ESP_OK;
         }
 
         uart_config_t uart_config = {

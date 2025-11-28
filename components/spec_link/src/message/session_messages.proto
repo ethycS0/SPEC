@@ -1,60 +1,33 @@
 syntax = "proto3";
 
+import "user_messages.proto";
+
+message SPEC_MSG {
+        enum Type {
+                _INIT = 0;
+                _HEARTBEAT = 1;
+                _CMD_VEL = 2;
+                _IMU = 3;
+                _UNKNOWN = 4;
+        }
+
+        Type type = 1;
+        oneof payload {
+                SPEC_INIT init = 2;
+                SPEC_HEARTBEAT heartbeat = 3;
+                CMD_VEL cmd_vel = 4;
+                IMU imu = 5;
+        }
+}
+
+message SPEC_HEARTBEAT {
+        uint32 magic_no = 1;
+        uint64 timestamp = 2;
+}
+
 message SPEC_INIT {
         uint32 magic_no = 1;
         uint32 session_id = 2;
         uint64 timestamp = 3;
         uint32 message = 4;
-}
-
-message SPEC_MESSAGE {
-        enum Type {
-                MSG_TYPE_HEARTBEAT = 0;
-                MSG_TYPE_CMD_VEL = 1;
-                MSG_TYPE_IMU = 2;
-                MSG_TYPE_UNKNOWN = 3;
-        }
-
-        Type type = 1;
-        oneof payload {
-                SPEC_HEARTBEAT heartbeat = 2;
-                CMD_VEL cmd_vel = 3;
-                IMU imu = 4;
-        }
-}
-
-message SPEC_HEARTBEAT {
-        uint64 timestamp_us = 1;
-        uint32 heartbeat = 2;
-}
-
-message CMD_VEL {
-        uint32 linear = 1;
-        uint32 angular = 2;
-        uint32 side = 3;
-}
-
-message Vec3 {
-        float x = 1;
-        float y = 2;
-        float z = 3;
-}
-
-message Quaternion {
-        float w = 1;
-        float x = 2;
-        float y = 3;
-        float z = 4;
-}
-
-message IMU {
-        uint64 timestamp_us = 1;
-        Vec3 linear_acceleration = 2;
-        Vec3 angular_velocity = 3;
-        Vec3 magnetic_field = 4;
-        Quaternion orientation = 5;
-        repeated float linear_acceleration_covariance = 6;
-        repeated float angular_velocity_covariance = 7;
-        repeated float orientation_covariance = 8;
-        float temperature = 9;
 }

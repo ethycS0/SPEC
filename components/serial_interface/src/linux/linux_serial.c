@@ -1,7 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -44,6 +43,8 @@ static speed_t get_baud_rate(uint32_t baud) {
                 return 0;
         }
 }
+
+bool is_serial_initialized() { return g_initialized; }
 
 int serial_init(const char *port_name, const uint32_t baud_rate, const uint32_t timeout_ms) {
         pthread_mutex_lock(&g_serial_mutex);

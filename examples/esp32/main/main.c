@@ -44,7 +44,7 @@ void imu_publish_task(void *pvParameters) {
         TickType_t xLastWakeTime = xTaskGetTickCount();
         const TickType_t xFrequency = pdMS_TO_TICKS(1);
 
-        SPEC_MESSAGE root_msg = SPEC_MESSAGE_init_zero;
+        SPEC_MSG root_msg = SPEC_MSG_init_zero;
         IMU imu = IMU_init_default;
 
         for (;;) {
@@ -88,25 +88,25 @@ void imu_publish_task(void *pvParameters) {
                         imu.orientation_covariance[i] = random_float(0.0f, 0.05f);
                 }
 
-                root_msg.type = SPEC_MESSAGE_Type_MSG_TYPE_IMU;
-                root_msg.which_payload = SPEC_MESSAGE_imu_tag;
+                root_msg.type = SPEC_MSG_Type__IMU;
+                root_msg.which_payload = SPEC_MSG_imu_tag;
                 root_msg.payload.imu = imu;
 
                 spec_publish(&root_msg);
         }
 }
 
-void rx_task(void *pvParameters) {
+void process_spec(void *pvParameters) {
         LOG_OK("RX Task Started");
 
         while (1) {
-                subscriptions_spin_some(100);
+                spec_process(200);
                 vTaskDelay(1);
         }
 }
 
-void cmd_vel_callback(const SPEC_MESSAGE *msg, void *ctx) {
-        if (msg->which_payload == SPEC_MESSAGE_cmd_vel_tag) {
+void cmd_vel_callback(const SPEC_MSG *msg, void *ctx) {
+        if (msg->which_payload == SPEC_MSG_cmd_vel_tag) {
                 QueueHandle_t queue = (QueueHandle_t)ctx;
                 xQueueSend(queue, &msg->payload.cmd_vel, 0);
         }
@@ -118,19 +118,14 @@ void app_main(void) {
         s_cmd_vel_queue = xQueueCreate(10, sizeof(CMD_VEL));
         s_imu_queue = xQueueCreate(10, sizeof(IMU));
 
-        if (initiate_session_slave(port, 921600)) {
-                LOG_OK("Session Established!");
+        spec_slave_setup(port, 921600, 500);
 
-                register_subscription(SPEC_MESSAGE_Type_MSG_TYPE_CMD_VEL, cmd_vel_callback, (void *)s_cmd_vel_queue);
-                xTaskCreate(cmd_vel_task, "cmd_vel_task", 4096, NULL, 5, NULL);
+        register_subscription(SPEC_MSG_Type__CMD_VEL, cmd_vel_callback, (void *)s_cmd_vel_queue);
 
-                xTaskCreate(imu_publish_task, "imu_publish_task", 4096, NULL, 5, NULL);
+        xTaskCreate(cmd_vel_task, "cmd_vel_task", 4096, NULL, 5, NULL);
+        xTaskCreate(imu_publish_task, "imu_publish_task", 4096, NULL, 5, NULL);
 
-                xTaskCreate(rx_task, "rx_task", 8192, NULL, 10, NULL);
-
-        } else {
-                LOG_ERR("Failed to establish session. Halting.");
-        }
+        xTaskCreate(process_spec, "process_spec", 8192, NULL, 10, NULL);
 
         vTaskDelete(NULL);
 }

@@ -1,3 +1,4 @@
+#include "linux_link.h"
 #include "stdlib.h"
 #define LINUX_TARGET
 #include <errno.h>
@@ -23,8 +24,8 @@ static inline float random_float(float min, float max) {
         return min + scale * (max - min);
 }
 
-void imu_callback(const SPEC_MESSAGE *msg, void *ctx) {
-        if (msg->which_payload == SPEC_MESSAGE_imu_tag) {
+void imu_callback(const SPEC_MSG *msg, void *ctx) {
+        if (msg->which_payload == SPEC_MSG_imu_tag) {
                 const IMU *imu_data = &msg->payload.imu;
                 struct timespec current_imu_time;
                 clock_gettime(CLOCK_MONOTONIC, &current_imu_time);
@@ -53,14 +54,9 @@ int main(int argc, char *argv[]) {
         }
 
         printf("Linux Serial Application - Simple Test\n");
+        spec_master_setup(port, 921600, 500);
 
-        if (!initiate_session_master(port, 921600)) {
-                fprintf(stderr, "Failed to initialize session.\n");
-                return 1;
-        }
-        printf("Session Established! Starting RX/TX loop...\n");
-
-        register_subscription(SPEC_MESSAGE_Type_MSG_TYPE_IMU, imu_callback, NULL);
+        register_subscription(SPEC_MSG_Type__IMU, imu_callback, NULL);
         IMU imu = IMU_init_default;
 
         clock_gettime(CLOCK_MONOTONIC, &last_publish_time);
@@ -69,7 +65,7 @@ int main(int argc, char *argv[]) {
         last_imu_time.tv_nsec = 0;
 
         while (1) {
-                subscriptions_spin_some(100);
+                spec_process(200);
 
                 struct timespec current_time;
                 clock_gettime(CLOCK_MONOTONIC, &current_time);
@@ -95,15 +91,15 @@ int main(int argc, char *argv[]) {
                                           (current_time.tv_nsec - last_publish_time.tv_nsec) / 1000000;
 
                 if (publish_elapsed_ms >= 30) {
-                        SPEC_MESSAGE root_msg = SPEC_MESSAGE_init_zero;
+                        SPEC_MSG root_msg = SPEC_MSG_init_zero;
 
                         CMD_VEL cmd_vel = CMD_VEL_init_zero;
                         cmd_vel.linear = rand();
                         cmd_vel.angular = rand();
                         cmd_vel.side = rand();
 
-                        root_msg.type = SPEC_MESSAGE_Type_MSG_TYPE_CMD_VEL;
-                        root_msg.which_payload = SPEC_MESSAGE_cmd_vel_tag;
+                        root_msg.type = SPEC_MSG_Type__CMD_VEL;
+                        root_msg.which_payload = SPEC_MSG_cmd_vel_tag;
                         root_msg.payload.cmd_vel = cmd_vel;
 
                         spec_publish(&root_msg);

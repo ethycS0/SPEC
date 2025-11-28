@@ -12,6 +12,7 @@ typedef struct {
         int tx;
 } serial_port_t;
 
+bool is_serial_initialized();
 int serial_init(const serial_port_t port, const uint32_t baud_rate, const uint32_t timeout_ms, const uint32_t uart_buffer_size);
 int serial_deinit();
 ssize_t serial_tx(const uint8_t *data, size_t len);

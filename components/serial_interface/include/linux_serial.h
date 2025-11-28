@@ -1,8 +1,11 @@
 #ifndef LINUX_SERIAL_WRAPPER_H
 #define LINUX_SERIAL_WRAPPER_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
+
+bool is_serial_initialized();
 
 int serial_init(const char *port_name, const uint32_t baud_rate, const uint32_t timeout_ms);
 int serial_deinit();
