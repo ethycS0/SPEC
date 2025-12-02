@@ -158,6 +158,11 @@ ssize_t serial_tx(const uint8_t *data, size_t len) {
                 written += n;
         }
 
+        if (tcdrain(g_handle.fd) < 0) {
+                pthread_mutex_unlock(&g_serial_mutex);
+                return -1;
+        }
+
         pthread_mutex_unlock(&g_serial_mutex);
         return written;
 }

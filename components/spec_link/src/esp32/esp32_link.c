@@ -2,6 +2,7 @@
 #include "esp32_serial.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +32,8 @@ static uint32_t g_baud_rate;
 static uint32_t g_heartbeat_timeout;
 static uint64_t last_heartbeat_sent;
 static uint64_t last_heartbeat_recv;
+
+static SemaphoreHandle_t tx_mutex = NULL;
 
 static bool check_timeout(uint32_t timeout, uint64_t start_time, uint64_t current_time) {
         if (current_time <= start_time + timeout) {
@@ -104,10 +107,16 @@ static bool initiate_session_slave() {
                                 tx_container.which_payload = SPEC_MSG_init_tag;
                                 tx_container.payload.init = init_ack_payload;
 
+                                if (xSemaphoreTake(tx_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+                                        LOG_ERR("TX mutex timeout");
+                                        return false;
+                                }
+
                                 g_spec_status = spec_encode(&SPEC_MSG_msg, &tx_container, tx_buffer, sizeof(tx_buffer), &len);
 
                                 if (g_spec_status != SPEC_SUCCESS) {
                                         LOG_ERR("SPEC Encode Failed: %d", g_spec_status);
+                                        xSemaphoreGive(tx_mutex);
                                         vTaskDelay(pdMS_TO_TICKS(SESSION_CREATION_DELAY));
                                         continue;
                                 }
@@ -121,6 +130,8 @@ static bool initiate_session_slave() {
                                 } else {
                                         LOG_OK("ACK transmitted successfully, %d bytes", tx_result);
                                 }
+
+                                xSemaphoreGive(tx_mutex);
 
                                 g_current_state = SESSION_CONNECTED;
                                 last_heartbeat_sent = get_time_ms();
@@ -167,6 +178,8 @@ void spec_slave_setup(serial_port_t port, const uint32_t baud_rate, const uint32
                 serial_deinit();
         }
 
+        tx_mutex = xSemaphoreCreateMutex();
+
         LOG_OK("Serial Interface Initialized, Waiting for Master ...");
 }
 
@@ -180,17 +193,27 @@ bool spec_publish(SPEC_MSG *wrapper) {
         }
 
         size_t len = 0;
+
+        if (xSemaphoreTake(tx_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+                LOG_ERR("TX mutex timeout");
+                return false;
+        }
+
         spec_err_t status = spec_encode(&SPEC_MSG_msg, wrapper, tx_packet_buffer, sizeof(tx_packet_buffer), &len);
         if (status != SPEC_SUCCESS) {
                 LOG_ERR("spec_encode failed: %d", status);
+                xSemaphoreGive(tx_mutex);
                 return false;
         }
 
         int err = serial_tx(tx_packet_buffer, len);
         if (err == -1) {
                 LOG_ERR("serial_tx failed: %d", err);
+                xSemaphoreGive(tx_mutex);
                 return false;
         }
+
+        xSemaphoreGive(tx_mutex);
 
         return true;
 }
@@ -252,17 +275,26 @@ static uint64_t send_heartbeat() {
         message.which_payload = SPEC_MSG_heartbeat_tag;
         message.payload.heartbeat = heartbeat;
 
+        if (xSemaphoreTake(tx_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+                LOG_ERR("TX mutex timeout");
+                return false;
+        }
+
         spec_err_t err = spec_encode(&SPEC_MSG_msg, &message, tx_packet_buffer, sizeof(tx_packet_buffer), &len);
 
         if (err != SPEC_SUCCESS) {
                 LOG_ERR("Failed to encode heartbeat: %d", err);
+                xSemaphoreGive(tx_mutex);
                 return 0;
         }
 
         if (!serial_tx(tx_packet_buffer, len)) {
                 LOG_ERR("Failed to Send Heartbeat");
+                xSemaphoreGive(tx_mutex);
                 return 0;
         }
+
+        xSemaphoreGive(tx_mutex);
 
         return heartbeat.timestamp;
 }
