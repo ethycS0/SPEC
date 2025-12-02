@@ -22,7 +22,7 @@ static subscriber_t s_registry[MAX_MSG_TYPES] = {0};
 
 spec_err_t g_spec_status;
 
-connection_states_t g_current_state = SESSION_DISCONNECTED;
+volatile connection_states_t g_current_state = SESSION_DISCONNECTED;
 
 static uint8_t tx_packet_buffer[MAX_PACKET_SIZE];
 static uint8_t rx_packet_buffer[MAX_PACKET_SIZE];
