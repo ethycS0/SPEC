@@ -1,94 +1,171 @@
 #include <chrono>
+#include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 
+#include "geometry_msgs/msg/twist.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 
-// --- IMPORT YOUR C LIBRARIES ---
 extern "C" {
-#include "linux_link.h"          // (Optional) if you use linux specific helpers
-#include "serial_interface.h"    // Defines serial functions
-#include "session_messages.pb.h" // Defines SPEC_MSG, IMU, etc.
-#include "spec.h"                // Defines register_subscription
-#include "spec_link.h"           // Defines spec_master_setup, spec_process
+#include "linux_link.h"
+#include "serial_interface.h"
+#include "session_messages.pb.h"
+#include "spec.h"
+#include "spec_link.h"
 }
 
 using namespace std::chrono_literals;
 
-class ImuBridgeNode : public rclcpp::Node {
+class BridgeBase {
       public:
-        ImuBridgeNode() : Node("imu_bridge_node") {
-                publisher_ = this->create_publisher<sensor_msgs::msg::Imu>("imu/data", 10);
+        virtual ~BridgeBase() = default;
+};
 
-                // Timer to pump your serial process loop (e.g., 1000Hz or faster)
-                // This replaces the "while(1)" in your main.c
-                timer_ = this->create_wall_timer(1ms, std::bind(&ImuBridgeNode::process_serial, this));
+// --- Serial (SPEC) -> ROS Bridge ---
+template <typename T> class SpecToRosBridge : public BridgeBase {
+      public:
+        using ConverterFunc = std::function<void(const SPEC_MSG *, T &)>;
 
-                // Initialize your library
-                // Note: Hardcoding port for now, simpler to test
-                const char *port = "/dev/ttyUSB1";
-                RCLCPP_INFO(this->get_logger(), "Initializing Serial on %s", port);
-                spec_master_setup(port, 921600, 500);
+        SpecToRosBridge(rclcpp::Node *node, SPEC_MSG_Type spec_type, const std::string &ros_topic, ConverterFunc converter)
+            : converter_(converter) {
 
-                // Register the C callback
-                // We pass 'this' as the context so we can publish from the static C function
-                register_subscription(SPEC_MSG_Type__IMU, c_trampoline, this);
+                publisher_ = node->create_publisher<T>(ros_topic, 10);
+
+                // Register C Callback with 'this' context
+                bool success = register_subscription(spec_type, c_trampoline, this);
+                if (success) {
+                        RCLCPP_INFO(node->get_logger(), "RX Bridge: SPEC[%d] -> ROS[%s]", spec_type, ros_topic.c_str());
+                } else {
+                        RCLCPP_ERROR(node->get_logger(), "Failed to register RX Bridge for type %d", spec_type);
+                }
         }
 
       private:
-        // This is the static C-compatible function your library calls
+        typename rclcpp::Publisher<T>::SharedPtr publisher_;
+        ConverterFunc converter_;
+
         static void c_trampoline(const SPEC_MSG *msg, void *ctx) {
-                // Cast context back to C++ object and call member function
-                ImuBridgeNode *node = static_cast<ImuBridgeNode *>(ctx);
-                node->imu_callback(msg);
+                auto *self = static_cast<SpecToRosBridge<T> *>(ctx);
+                self->handle_spec_message(msg);
         }
 
-        void imu_callback(const SPEC_MSG *msg) {
-                if (msg->which_payload != SPEC_MSG_imu_tag)
-                        return;
+        void handle_spec_message(const SPEC_MSG *msg) {
+                T ros_msg;
+                converter_(msg, ros_msg);
+                publisher_->publish(ros_msg);
+        }
+};
 
-                auto message = sensor_msgs::msg::Imu();
+// --- ROS -> Serial (SPEC) Bridge ---
+template <typename T> class RosToSpecBridge : public BridgeBase {
+      public:
+        using ConverterFunc = std::function<void(const T &, SPEC_MSG &)>;
 
-                // 1. Header
-                message.header.stamp = this->get_clock()->now();
-                message.header.frame_id = "imu_link";
+        RosToSpecBridge(rclcpp::Node *node, const std::string &ros_topic, SPEC_MSG_Type spec_type_tag, ConverterFunc converter)
+            : converter_(converter) {
 
-                // 2. Orientation
-                // Proto: Quaternion orientation
-                message.orientation.w = msg->payload.imu.orientation.w;
-                message.orientation.x = msg->payload.imu.orientation.x;
-                message.orientation.y = msg->payload.imu.orientation.y;
-                message.orientation.z = msg->payload.imu.orientation.z;
+                subscription_ = node->create_subscription<T>(
+                    ros_topic, 10, std::bind(&RosToSpecBridge::ros_callback, this, std::placeholders::_1));
 
-                // 3. Angular Velocity (Gyro)
-                // Proto: Vec3 angular_velocity
-                // ERROR WAS HERE: changed .gyro -> .angular_velocity
-                message.angular_velocity.x = msg->payload.imu.angular_velocity.x;
-                message.angular_velocity.y = msg->payload.imu.angular_velocity.y;
-                message.angular_velocity.z = msg->payload.imu.angular_velocity.z;
-
-                // 4. Linear Acceleration (Accel)
-                // Proto: Vec3 linear_acceleration
-                // ERROR LIKELY HERE TOO: changed .accel -> .linear_acceleration
-                message.linear_acceleration.x = msg->payload.imu.linear_acceleration.x;
-                message.linear_acceleration.y = msg->payload.imu.linear_acceleration.y;
-                message.linear_acceleration.z = msg->payload.imu.linear_acceleration.z;
-
-                publisher_->publish(message);
+                RCLCPP_INFO(node->get_logger(), "TX Bridge: ROS[%s] -> SPEC[%d]", ros_topic.c_str(), spec_type_tag);
         }
 
-        void process_serial() {
-                // Call your library's process function
-                spec_process(100);
+      private:
+        typename rclcpp::Subscription<T>::SharedPtr subscription_;
+        ConverterFunc converter_;
+
+        void ros_callback(const typename T::SharedPtr msg) {
+                SPEC_MSG spec_msg;
+                memset(&spec_msg, 0, sizeof(SPEC_MSG));
+
+                converter_(*msg, spec_msg);
+
+                if (!spec_publish(&spec_msg)) {
+                        // Optional: error logging
+                }
+        }
+};
+
+class SerialBridgeNode : public rclcpp::Node {
+      public:
+        SerialBridgeNode(const std::string &port, int baud) : Node("serial_bridge_node") {
+
+                RCLCPP_INFO(this->get_logger(), "Opening Serial Port %s at %d", port.c_str(), baud);
+                spec_master_setup(port.c_str(), baud, 500);
+
+                timer_ = this->create_wall_timer(1ms, std::bind(&SerialBridgeNode::process_loop, this));
         }
 
-        rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr publisher_;
+        // Helper: Create RX Bridge
+        template <typename RosMsgT>
+        void bridge_spec_to_ros(SPEC_MSG_Type spec_type, std::string ros_topic,
+                                typename SpecToRosBridge<RosMsgT>::ConverterFunc converter) {
+                bridges_.push_back(std::make_shared<SpecToRosBridge<RosMsgT>>(this, spec_type, ros_topic, converter));
+        }
+
+        // Helper: Create TX Bridge
+        template <typename RosMsgT>
+        void bridge_ros_to_spec(SPEC_MSG_Type spec_type_tag, std::string ros_topic,
+                                typename RosToSpecBridge<RosMsgT>::ConverterFunc converter) {
+                bridges_.push_back(std::make_shared<RosToSpecBridge<RosMsgT>>(this, ros_topic, spec_type_tag, converter));
+        }
+
+      private:
+        void process_loop() { spec_process(100); }
+
         rclcpp::TimerBase::SharedPtr timer_;
+        std::vector<std::shared_ptr<BridgeBase>> bridges_;
 };
 
 int main(int argc, char *argv[]) {
         rclcpp::init(argc, argv);
-        rclcpp::spin(std::make_shared<ImuBridgeNode>());
+
+        const char *port = "/dev/ttyUSB1";
+        if (argc > 1) {
+                port = argv[1];
+        }
+
+        auto node = std::make_shared<SerialBridgeNode>(port, 921600);
+
+        // IMU Callback lambda
+        auto imu_converter = [](const SPEC_MSG *src, sensor_msgs::msg::Imu &dest) {
+                if (src->which_payload != SPEC_MSG_imu_tag)
+                        return;
+
+                dest.header.frame_id = "imu_link";
+                dest.header.stamp = rclcpp::Clock().now();
+
+                dest.orientation.w = src->payload.imu.orientation.w;
+                dest.orientation.x = src->payload.imu.orientation.x;
+                dest.orientation.y = src->payload.imu.orientation.y;
+                dest.orientation.z = src->payload.imu.orientation.z;
+
+                dest.angular_velocity.x = src->payload.imu.angular_velocity.x;
+                dest.angular_velocity.y = src->payload.imu.angular_velocity.y;
+                dest.angular_velocity.z = src->payload.imu.angular_velocity.z;
+
+                dest.linear_acceleration.x = src->payload.imu.linear_acceleration.x;
+                dest.linear_acceleration.y = src->payload.imu.linear_acceleration.y;
+                dest.linear_acceleration.z = src->payload.imu.linear_acceleration.z;
+        };
+        node->bridge_spec_to_ros<sensor_msgs::msg::Imu>(SPEC_MSG_Type__IMU, "imu/data", imu_converter);
+
+        // CMD_VEL Callback Lambda
+        auto cmd_vel_converter = [](const geometry_msgs::msg::Twist &src, SPEC_MSG &dest) {
+                dest.type = SPEC_MSG_Type__CMD_VEL;
+                dest.which_payload = SPEC_MSG_cmd_vel_tag;
+
+                dest.payload.cmd_vel.linear = (int32_t)(src.linear.x * 100.0);
+                dest.payload.cmd_vel.angular = (int32_t)(src.angular.z * 100.0);
+                dest.payload.cmd_vel.side = (int32_t)(src.linear.y * 100.0);
+        };
+        node->bridge_ros_to_spec<geometry_msgs::msg::Twist>(SPEC_MSG_Type__CMD_VEL, "cmd_vel", cmd_vel_converter);
+
+        // 4. Run
+        RCLCPP_INFO(node->get_logger(), "Bridge Node Running. Waiting for data...");
+        rclcpp::spin(node);
         rclcpp::shutdown();
         return 0;
 }

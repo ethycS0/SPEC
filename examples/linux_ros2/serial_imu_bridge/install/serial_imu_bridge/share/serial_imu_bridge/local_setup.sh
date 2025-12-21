@@ -1,0 +1,1 @@
+/home/ethycs/work/SPEC/examples/linux_ros2/serial_imu_bridge/build/serial_imu_bridge/ament_cmake_environment_hooks/local_setup.sh
